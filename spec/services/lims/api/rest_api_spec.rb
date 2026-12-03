@@ -51,6 +51,20 @@ RSpec.describe Lab::Lims::Api::RestApi do
   #
   #   NLIMS_URL=http://host:3009 NLIMS_USERNAME=... NLIMS_PASSWORD=... \
   #     bundle exec rspec spec/services/lims/api/rest_api_spec.rb
+  describe '#lims_test_entry' do
+    # A test the lab added has no status trail yet; time_updated is when it was added.
+    it 'dates a test by its earliest known time' do
+      test = { 'test_type' => { 'name' => 'Glucose' }, 'time_updated' => '2026-12-03T10:50:00.000+02:00',
+               'status_trail' => [{ 'status' => 'started', 'timestamp' => '2026-12-03T10:45:00.000+02:00' }] }
+
+      expect(api.send(:lims_test_entry, test)).to eq('name' => 'Glucose', 'date' => '2026-12-03T10:45:00.000+02:00')
+    end
+
+    it 'skips a test without a test type name' do
+      expect(api.send(:lims_test_entry, { 'test_type' => {} })).to be_nil
+    end
+  end
+
   describe 'push and pull against a live NLIMS', :nlims do
     subject(:api) do
       uri = URI(ENV.fetch('NLIMS_URL'))

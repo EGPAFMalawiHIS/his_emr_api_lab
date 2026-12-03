@@ -206,12 +206,18 @@ module Lab
           return nil
         end
 
-        ActiveRecord::Base.transaction do
+        @tests_added_from_lims = false
+        order = ActiveRecord::Base.transaction do
           order = update_order(patient, mapping.order_id, order_dto)
           mapping.update(pulled_at: Time.now)
 
           order
         end
+
+        # After the commit, so whatever rebuilds on this event sees the new tests.
+        publish_tests_added(patient, mapping.order_id, order_dto) if @tests_added_from_lims
+
+        order
       end
 
       ##
@@ -253,6 +259,9 @@ module Lab
         keep_local_specimen(order_id, params) unless specimen_update_allowed?(order_id)
         order = OrdersService.update_order(order_id, params.merge(force_update: 'true'))
 
+        # Before the status trails and results, which only land on tests the order has
+        add_tests_from_lims(order_id, order_dto['lims_tests'])
+
         # Extract and save status trails from NLIMS
         save_status_trails_from_nlims(order, order_dto)
 
@@ -260,6 +269,38 @@ module Lab
         update_results(order, order_dto['test_results']) unless order_dto['test_results'].empty?
 
         order
+      end
+
+      ##
+      # Creates the tests the lab (e.g. IBLIS) added to the order after it left
+      # the EMR: every test on the LIMS order that the local order never had.
+      # A test the EMR voided is not brought back.
+      def add_tests_from_lims(order_id, lims_tests)
+        return if lims_tests.blank?
+
+        lab_order = Lab::LabOrder.unscoped.find(order_id)
+        lims_tests.each do |lims_test|
+          test_concept = Utils.find_concept_by_name(Utils.translate_test_name(lims_test['name']))
+          unless test_concept
+            logger.warn("Not adding LIMS test '#{lims_test['name']}' to order ##{lab_order.accession_number}: unknown test name")
+            next
+          end
+          next if LabTest.unscoped.exists?(order_id:, value_coded: test_concept.concept_id)
+
+          logger.info("Adding LIMS test '#{lims_test['name']}' to order ##{lab_order.accession_number}")
+          TestsService.create_tests(lab_order, lims_test['date'], [{ concept_id: test_concept.concept_id }])
+          @tests_added_from_lims = true
+        end
+      end
+
+      def publish_tests_added(patient, order_id, order_dto)
+        ActiveSupport::Notifications.instrument(
+          'lab.tests_added',
+          patient_id: patient.patient_id,
+          order_id:,
+          accession_number: order_dto[:tracking_number],
+          timestamp: Time.current
+        )
       end
 
       ##
