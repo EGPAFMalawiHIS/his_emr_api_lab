@@ -120,6 +120,9 @@ module Lab
               tests_data = lims_order['tests'] || lims_order.dig('data', 'tests') || []
               if tests_data.is_a?(Array)
                 Rails.logger.debug("Processing #{tests_data.size} tests from NLIMS")
+                # The tests NLIMS has on the order, which may include tests the
+                # lab added after the order left the EMR (see PullWorker#add_tests_from_lims).
+                order_dto['lims_tests'] = tests_data.filter_map { |test| lims_test_entry(test) }
                 order_dto['test_statuses'] ||= {}
                 tests_data.each do |test|
                   next unless test['status_trail'].is_a?(Array)
@@ -405,6 +408,17 @@ module Lab
           orderer = order_dto[:who_order_test]
 
           "#{orderer[:first_name]} #{orderer[:last_name]}"
+        end
+
+        # A test on the NLIMS order, dated by its earliest known time.
+        def lims_test_entry(test)
+          name = test.dig('test_type', 'name')
+          return nil if name.blank?
+
+          times = Array.wrap(test['status_trail']).filter_map { |trail| trail['timestamp'].presence }
+          times << test['time_updated'] if test['time_updated'].present?
+
+          { 'name' => name, 'date' => times.min_by { |time| Time.zone.parse(time.to_s) } }
         end
 
         def find_lims_order(tracking_number)

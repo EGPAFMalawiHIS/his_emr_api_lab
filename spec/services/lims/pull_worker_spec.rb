@@ -86,6 +86,24 @@ RSpec.describe Lab::Lims::PullWorker do
         expect(worker).to have_received(:update_order).with(patient, 42, order_dto)
         expect(mapping).to have_received(:update).with(pulled_at: kind_of(Time))
       end
+
+      it 'announces tests added from LIMS once the order is saved' do
+        allow(worker).to receive(:update_order) { worker.instance_variable_set(:@tests_added_from_lims, true) }
+        allow(ActiveSupport::Notifications).to receive(:instrument)
+
+        worker.send(:save_order, patient, order_dto)
+
+        expect(ActiveSupport::Notifications).to have_received(:instrument)
+          .with('lab.tests_added', hash_including(patient_id: 1, order_id: 42, accession_number: 'XMPC194G30019'))
+      end
+
+      it 'announces nothing when LIMS added no tests' do
+        allow(ActiveSupport::Notifications).to receive(:instrument)
+
+        worker.send(:save_order, patient, order_dto)
+
+        expect(ActiveSupport::Notifications).not_to have_received(:instrument).with('lab.tests_added', anything)
+      end
     end
 
     context 'when the LIMS order has no tracking number' do
@@ -149,6 +167,7 @@ RSpec.describe Lab::Lims::PullWorker do
       allow(worker).to receive(:unknown_specimen_concept_id).and_return(unknown_specimen_id)
       allow(worker).to receive(:order_has_results?).with(42).and_return(has_results)
       allow(worker).to receive(:save_status_trails_from_nlims)
+      allow(worker).to receive(:add_tests_from_lims)
       allow(Lab::OrdersService).to receive(:update_order) { |_id, params| sent_params << params }
     end
 
@@ -156,6 +175,20 @@ RSpec.describe Lab::Lims::PullWorker do
       worker.send(:update_order, patient, 42, order_dto)
 
       sent_params.last.dig(:specimen, :concept_id)
+    end
+
+    context 'when the lab added tests' do
+      let(:local_specimen_id) { 500 }
+      let(:has_results) { false }
+
+      it 'adds them before saving status trails, so the trails have a test to go on' do
+        order_dto['lims_tests'] = [{ 'name' => 'Glucose', 'date' => nil }]
+
+        worker.send(:update_order, patient, 42, order_dto)
+
+        expect(worker).to have_received(:add_tests_from_lims).with(42, order_dto['lims_tests']).ordered
+        expect(worker).to have_received(:save_status_trails_from_nlims).ordered
+      end
     end
 
     context 'when the sample has not been drawn and there are no results' do
@@ -183,6 +216,56 @@ RSpec.describe Lab::Lims::PullWorker do
       it 'keeps the local specimen' do
         expect(sent_specimen_id).to eq(unknown_specimen_id)
       end
+    end
+  end
+
+  describe :add_tests_from_lims do
+    let(:lab_order) { instance_double(Lab::LabOrder, order_id: 42, accession_number: 'XMPC194G30019') }
+    let(:glucose) { instance_double(Concept, concept_id: 34_186) }
+    let(:local_tests) { [] }
+
+    before do
+      allow(Lab::LabOrder).to receive_message_chain(:unscoped, :find).with(42).and_return(lab_order)
+      allow(Lab::Lims::Utils).to receive(:find_concept_by_name).and_return(nil)
+      allow(Lab::Lims::Utils).to receive(:find_concept_by_name).with('Glucose').and_return(glucose)
+      allow(Lab::LabTest).to receive_message_chain(:unscoped, :exists?) do |args|
+        local_tests.include?(args[:value_coded])
+      end
+      allow(Lab::TestsService).to receive(:create_tests)
+    end
+
+    def add(*lims_tests)
+      worker.send(:add_tests_from_lims, 42, lims_tests)
+    end
+
+    # The lab added Glucose to the order in IBLIS.
+    it 'creates a test the lab added, dated when the lab added it' do
+      add({ 'name' => 'Glucose', 'date' => '2026-12-03T10:42:11.000+02:00' })
+
+      expect(Lab::TestsService).to have_received(:create_tests)
+        .with(lab_order, '2026-12-03T10:42:11.000+02:00', [{ concept_id: 34_186 }])
+      expect(worker.instance_variable_get(:@tests_added_from_lims)).to be(true)
+    end
+
+    it 'leaves tests the order already has alone' do
+      local_tests << 34_186
+
+      add({ 'name' => 'Glucose', 'date' => '2026-12-03T10:42:11.000+02:00' })
+
+      expect(Lab::TestsService).not_to have_received(:create_tests)
+      expect(worker.instance_variable_get(:@tests_added_from_lims)).to be_falsey
+    end
+
+    it 'skips a test name the EMR does not know' do
+      add({ 'name' => 'Unknown test', 'date' => nil })
+
+      expect(Lab::TestsService).not_to have_received(:create_tests)
+    end
+
+    it 'does nothing without the LIMS test list' do
+      worker.send(:add_tests_from_lims, 42, nil)
+
+      expect(Lab::TestsService).not_to have_received(:create_tests)
     end
   end
 
