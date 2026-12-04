@@ -11,7 +11,7 @@ module Lab
         class InvalidParameters < LimsApiError; end
 
         START_DATE = Time.parse('2024-09-03').freeze
-        
+
         # How long to wait before asking NLIMS again about an order that still
         # has no results. Orders that never get results (rejected or abandoned
         # samples) would otherwise be fetched from NLIMS on every pull.
@@ -53,14 +53,14 @@ module Lab
 
           response = in_authenticated_session do |headers|
             RestClient.post(expand_uri("tests/#{acknowledgement_dto[:tracking_number]}/acknowledge_test_results_receipt", api_version: 'v2'), {
-                              test_type: {
-                                name: test_concept.test_catalogue_name,
-                                nlims_code: test_concept.nlims_code
-                              },
-                              date_acknowledged: acknowledgement_dto[:date_acknowledged],
-                              recipient_type: acknowledgement_dto[:recipient_type],
-                              acknowledged_by: 'emr_at_facility'
-                            }.to_json, json_headers(headers))
+              test_type: {
+                name: test_concept.test_catalogue_name,
+                nlims_code: test_concept.nlims_code
+              },
+              date_acknowledged: acknowledgement_dto[:date_acknowledged],
+              recipient_type: acknowledgement_dto[:recipient_type],
+              acknowledged_by: 'emr_at_facility'
+            }.to_json, json_headers(headers))
           end
           Rails.logger.info("Acknowledged order ##{acknowledgement_dto} in LIMS. Response: #{response}")
           JSON.parse(response)
@@ -81,7 +81,8 @@ module Lab
         end
 
         def consume_orders(*_args, patient_id: nil, start_date: nil, accession_numbers: [], **_kwargs)
-          orders_pending_updates(patient_id, start_date: start_date, accession_numbers: accession_numbers).each do |order|
+          orders_pending_updates(patient_id, start_date: start_date,
+                                             accession_numbers: accession_numbers).each do |order|
             order_dto = Lab::Lims::OrderSerializer.serialize_order(order)
 
             # Always fetch the full order from NLIMS to get status trails
@@ -105,7 +106,9 @@ module Lab
                     timestamp_key => {
                       'status_id' => trail['status_id'],
                       'status' => trail['status'],
-                      'updated_by' => trail['updated_by']
+                      'updated_by' => trail['updated_by'],
+                      'status_reason' => trail['status_reason'],
+                      'person_talked_to' => trail['person_talked_to']
                     }
                   }
                   Rails.logger.debug("  Added order status: #{trail['status']} at #{timestamp_key}")
@@ -123,6 +126,8 @@ module Lab
                 # The tests NLIMS has on the order, which may include tests the
                 # lab added after the order left the EMR (see PullWorker#add_tests_from_lims).
                 order_dto['lims_tests'] = tests_data.filter_map { |test| lims_test_entry(test) }
+                # Units, ranges, remarks and culture (see Lab::ResultDetails.apply_from_nlims)
+                order_dto['nlims_tests'] = tests_data
                 order_dto['test_statuses'] ||= {}
                 tests_data.each do |test|
                   next unless test['status_trail'].is_a?(Array)
@@ -138,7 +143,9 @@ module Lab
                     order_dto['test_statuses'][test_name][timestamp_key] = {
                       'status_id' => trail['status_id'],
                       'status' => trail['status'],
-                      'updated_by' => trail['updated_by']
+                      'updated_by' => trail['updated_by'],
+                      'status_reason' => trail['status_reason'],
+                      'person_talked_to' => trail['person_talked_to']
                     }
                   end
                 end
@@ -148,7 +155,7 @@ module Lab
             end
 
             # Try to fetch results if available
-            if order_dto['test_results'].empty?
+            if lims_results_needed?(order_dto)
               begin
                 patch_order_dto_with_lims_results!(order_dto, find_lims_results(order.accession_number))
               rescue InvalidParameters => e
@@ -374,10 +381,12 @@ module Lab
             sample_type: order_dto.fetch(:sample_type_map),
             updated_by: status.fetch(:updated_by),
             status_trail: [
-              updated_by: {
-                first_name: status.fetch(:updated_by).fetch(:first_name),
-                last_name: status.fetch(:updated_by).fetch(:last_name),
-                id_number: status.fetch(:updated_by).fetch(:id)
+              {
+                updated_by: {
+                  first_name: status.fetch(:updated_by).fetch(:first_name),
+                  last_name: status.fetch(:updated_by).fetch(:last_name),
+                  id_number: status.fetch(:updated_by).fetch(:id)
+                }
               }
             ]
           }
@@ -411,6 +420,14 @@ module Lab
         end
 
         # A test on the NLIMS order, dated by its earliest known time.
+        # Fetch results from LIMS when a test on the order still has none here,
+        # e.g. a test the lab added to an order that already had results.
+        # Tests that already have results are left alone (PullWorker#update_results).
+        def lims_results_needed?(order_dto)
+          order_dto['test_results'].blank? ||
+            (Array(order_dto['tests']) - order_dto['test_results'].keys).any?
+        end
+
         def lims_test_entry(test)
           name = test.dig('test_type', 'name')
           return nil if name.blank?
@@ -611,10 +628,12 @@ module Lab
               nlims_code: ::Concept.find(test.concept_id).nlims_code
             },
             status_trail: [
-              updated_by: {
-                first_name: voided_by[:first_name],
-                last_name: voided_by[:last_name],
-                id_number: voided_by[:id]
+              {
+                updated_by: {
+                  first_name: voided_by[:first_name],
+                  last_name: voided_by[:last_name],
+                  id_number: voided_by[:id]
+                }
               }
             ]
           }
@@ -623,12 +642,21 @@ module Lab
         def orders_pending_updates(patient_id = nil, start_date: nil, accession_numbers: [])
           Rails.logger.info("Looking for orders that need to be updated... [patient_id=#{patient_id}] [start_date=#{start_date}]")
           orders = {}
-          Rails.logger.info("Fetching orders without specimen...")
-          orders_without_specimen(patient_id, start_date: start_date, accession_numbers: accession_numbers).each { |order| orders[order.order_id] = order }
-          Rails.logger.info("Fetching orders without results...")
-          orders_without_results(patient_id, start_date: start_date, accession_numbers: accession_numbers).each { |order| orders[order.order_id] = order }
-          Rails.logger.info("Fetching orders without reason...")
-          orders_without_reason(patient_id, start_date: start_date, accession_numbers: accession_numbers).each { |order| orders[order.order_id] = order }
+          Rails.logger.info('Fetching orders without specimen...')
+          orders_without_specimen(patient_id, start_date: start_date,
+                                              accession_numbers: accession_numbers).each do |order|
+            orders[order.order_id] = order
+          end
+          Rails.logger.info('Fetching orders without results...')
+          orders_without_results(patient_id, start_date: start_date,
+                                             accession_numbers: accession_numbers).each do |order|
+            orders[order.order_id] = order
+          end
+          Rails.logger.info('Fetching orders without reason...')
+          orders_without_reason(patient_id, start_date: start_date,
+                                            accession_numbers: accession_numbers).each do |order|
+            orders[order.order_id] = order
+          end
 
           orders.values
         end

@@ -207,6 +207,7 @@ module Lab
         end
 
         @tests_added_from_lims = false
+        @lab_data_changed = false
         order = ActiveRecord::Base.transaction do
           order = update_order(patient, mapping.order_id, order_dto)
           mapping.update(pulled_at: Time.now)
@@ -216,6 +217,7 @@ module Lab
 
         # After the commit, so whatever rebuilds on this event sees the new tests.
         publish_tests_added(patient, mapping.order_id, order_dto) if @tests_added_from_lims
+        publish_result_details_saved(patient, mapping.order_id) if @lab_data_changed
 
         order
       end
@@ -268,6 +270,10 @@ module Lab
         # Update results if present
         update_results(order, order_dto['test_results']) unless order_dto['test_results'].empty?
 
+        # Units, ranges, remarks and culture, also when the lab changed them after
+        # the results were first saved
+        @lab_data_changed = true if ResultDetails.apply_from_nlims(order_id, order_dto['nlims_tests'])
+
         order
       end
 
@@ -291,6 +297,13 @@ module Lab
           TestsService.create_tests(lab_order, lims_test['date'], [{ concept_id: test_concept.concept_id }])
           @tests_added_from_lims = true
         end
+      end
+
+      # Statuses, rejection reasons or result details changed: rebuild the
+      # patient's lab data in CouchDB, like any other saved result
+      def publish_result_details_saved(patient, order_id)
+        ActiveSupport::Notifications.instrument('lab.results_saved', patient_id: patient.patient_id, order_id:,
+                                                                     timestamp: Time.current)
       end
 
       def publish_tests_added(patient, order_id, order_dto)
@@ -480,19 +493,22 @@ module Lab
               next
             end
 
-            # Skip if this status has already been recorded for this order (regardless of timestamp)
-            if Observation.unscoped.exists?(
+            updated_by = ResultDetails.status_by(status_data)
+
+            # Skip if this status has already been recorded for this order (regardless of timestamp),
+            # but keep a rejection reason the lab added later
+            existing_status = Observation.unscoped.find_by(
               person_id: lab_order.patient_id,
               order_id: order_id,
               concept_id: order_status_concept.concept_id,
               value_text: status_data['status'],
               voided: 0
             )
+            if existing_status
+              @lab_data_changed = true if ResultDetails.fill_status_reason(existing_status, updated_by)
               logger.debug("Order status already recorded: #{status_data['status']} for order ##{order_id}")
               next
             end
-
-            updated_by = status_data['updated_by'] || {}
 
             begin
               Observation.create!(
@@ -508,6 +524,7 @@ module Lab
                 date_created: Time.now,
                 uuid: SecureRandom.uuid
               )
+              @lab_data_changed = true
               logger.info("Created order status trail: #{status_data['status']} at #{timestamp}")
             rescue StandardError => e
               logger.error("Failed to save order status trail: #{e.message}")
@@ -551,16 +568,21 @@ module Lab
               next
             end
 
-            # Skip if this status has already been recorded for this test (regardless of timestamp)
-            next if Observation.unscoped.exists?(
+            updated_by = ResultDetails.status_by(status_data)
+
+            # Skip if this status has already been recorded for this test (regardless of timestamp),
+            # but keep a rejection reason the lab added later
+            existing_status = Observation.unscoped.find_by(
               person_id: test.person_id,
               obs_group_id: test.obs_id,
               concept_id: test_status_concept.concept_id,
               value_text: status_data['status'],
               voided: 0
             )
-
-            updated_by = status_data['updated_by'] || {}
+            if existing_status
+              @lab_data_changed = true if ResultDetails.fill_status_reason(existing_status, updated_by)
+              next
+            end
 
             begin
               Observation.create!(
@@ -576,6 +598,7 @@ module Lab
                 date_created: Time.now,
                 uuid: SecureRandom.uuid
               )
+              @lab_data_changed = true
               logger.info("Created test status trail: #{status_data['status']} at #{timestamp} for #{test_name}")
             rescue StandardError => e
               logger.error("Failed to save test status trail for #{test_name}: #{e.message}")

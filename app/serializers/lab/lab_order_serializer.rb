@@ -57,7 +57,7 @@ module Lab
               result: result_obs && ResultSerializer.serialize(result_obs),
               test_status: latest_test_status(test),
               test_status_trail: serialize_test_status_trail(test)
-            }
+            }.merge(ResultDetails.test_details(result_obs))
           end
         }
       )
@@ -127,21 +127,13 @@ module Lab
     def self.serialize_status_obs(obs)
       return nil unless obs
 
+      updated_by, rejection = ResultDetails.read_status(obs.comments)
       {
         status_id: 0, # status_id not used with text values
         status: obs.value_text,
         timestamp: obs.obs_datetime,
-        updated_by: parse_comments_json(obs.comments)
-      }
-    end
-
-    # Helper to parse updated_by from obs comments field
-    def self.parse_comments_json(comments)
-      return {} if comments.blank?
-
-      JSON.parse(comments)
-    rescue JSON::ParserError
-      {}
+        updated_by:
+      }.merge(rejection.symbolize_keys)
     end
   end
 end
