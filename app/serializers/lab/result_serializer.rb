@@ -5,7 +5,8 @@ module Lab
   # Serialize a Lab order result
   module ResultSerializer
     def self.serialize(result)
-      result.children.map do |measure|
+      detail_concept_ids = ResultDetails.detail_concept_ids
+      result.children.reject { |obs| detail_concept_ids.include?(obs.concept_id) }.map do |measure|
         value, value_type = read_value(measure)
         # Get the test catalog name instead of any random concept name
         concept_name = get_test_catalog_concept_name(measure.concept_id)
@@ -27,7 +28,7 @@ module Lab
           value_type:,
           value_modifier: measure.value_modifier,
           program_id: program_id
-        }
+        }.merge(ResultDetails.read_measure(measure, value))
       end
     end
 

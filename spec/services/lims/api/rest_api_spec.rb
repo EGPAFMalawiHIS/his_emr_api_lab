@@ -65,6 +65,25 @@ RSpec.describe Lab::Lims::Api::RestApi do
     end
   end
 
+  describe '#lims_results_needed?' do
+    def dto(tests, test_results)
+      { 'tests' => tests, 'test_results' => test_results }
+    end
+
+    it 'fetches results for an order that has none here' do
+      expect(api.send(:lims_results_needed?, dto(['LFT'], {}))).to be(true)
+    end
+
+    # A culture the lab added to an order whose LFT already had results.
+    it 'fetches results when a test on the order still has none' do
+      expect(api.send(:lims_results_needed?, dto(['LFT', 'Culture and Sensitivity'], { 'LFT' => {} }))).to be(true)
+    end
+
+    it 'does not fetch when every test already has results' do
+      expect(api.send(:lims_results_needed?, dto(['LFT'], { 'LFT' => {} }))).to be(false)
+    end
+  end
+
   describe 'push and pull against a live NLIMS', :nlims do
     subject(:api) do
       uri = URI(ENV.fetch('NLIMS_URL'))

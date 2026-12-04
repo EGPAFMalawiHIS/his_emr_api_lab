@@ -227,6 +227,12 @@ module Lab
         save_test_status_trails_from_nlims(order, order_params['tests']) if order_params['tests']
 
         Lab::Lims::PullWorker.new(nil).process_order(order_dto)
+
+        # Units, ranges, remarks and culture (NLIMS sends them beside `results`)
+        return unless ResultDetails.apply_from_nlims(order.order_id, order_params['nlims_tests'])
+
+        ActiveSupport::Notifications.instrument('lab.results_saved', patient_id: order.patient_id,
+                                                                     order_id: order.order_id, timestamp: Time.current)
       end
 
       def lab_orders(start_date, end_date, concept_id = nil, include_data: false, location_id: nil)
@@ -274,9 +280,9 @@ module Lab
                  accession_number: order&.accession_number,
                  order_date: order&.start_date,
                  arv_number: find_arv_number(order.patient_id),
-                 patient_id: result.person_id,
+                 patient_id: order.patient_id,
                  ordered_by: order&.provider&.person&.name,
-                 rejection_reason: order_params['comments'] }.as_json
+                 rejection_reason: order_params['comments'].presence || order_params['status_reason'] }.as_json
         NotificationService.new.create_notification('LIMS', data)
       end
 
@@ -524,7 +530,7 @@ module Lab
           order: order,
           status: status_params['status'],
           timestamp: status_params['status_time'] || Time.now,
-          updated_by: status_params['updated_by'] || {}
+          updated_by: ResultDetails.status_by(status_params)
         )
       end
 
@@ -536,7 +542,7 @@ module Lab
             order: order,
             status: trail_entry['status'],
             timestamp: trail_entry['timestamp'],
-            updated_by: trail_entry['updated_by'] || {}
+            updated_by: ResultDetails.status_by(trail_entry)
           )
         end
       end
@@ -565,7 +571,7 @@ module Lab
               test: test,
               status: trail_entry['status'],
               timestamp: trail_entry['timestamp'],
-              updated_by: trail_entry['updated_by'] || {}
+              updated_by: ResultDetails.status_by(trail_entry)
             )
           end
         end
@@ -581,8 +587,8 @@ module Lab
           return
         end
 
-        # Check if this exact status already exists
-        return if Observation.unscoped.exists?(
+        # Check if this exact status already exists; keep a rejection reason the lab added later
+        existing_status = Observation.unscoped.find_by(
           person_id: order.patient_id,
           order_id: order.order_id,
           concept_id: order_status_concept.concept_id,
@@ -590,6 +596,7 @@ module Lab
           obs_datetime: timestamp,
           voided: 0
         )
+        return ResultDetails.fill_status_reason(existing_status, updated_by) if existing_status
 
         location_id = Lab::OrderLocationResolver.location_id_for_order(order)
 
@@ -622,8 +629,8 @@ module Lab
           return
         end
 
-        # Check if this exact status already exists
-        return if Observation.unscoped.exists?(
+        # Check if this exact status already exists; keep a rejection reason the lab added later
+        existing_status = Observation.unscoped.find_by(
           person_id: test.person_id,
           obs_group_id: test.obs_id,
           concept_id: test_status_concept.concept_id,
@@ -631,6 +638,7 @@ module Lab
           obs_datetime: timestamp,
           voided: 0
         )
+        return ResultDetails.fill_status_reason(existing_status, updated_by) if existing_status
 
         location_id = Lab::OrderLocationResolver.location_id_for_test(test)
 

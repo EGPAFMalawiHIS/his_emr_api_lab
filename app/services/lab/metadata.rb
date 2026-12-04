@@ -16,6 +16,8 @@ module Lab
     UNKNOWN_SPECIMEN = 'Unknown'
     VISIT_TYPE_UUID = '8a4a4488-c2cc-11de-8d13-0010c6dffd0f'
     TEST_METHOD_CONCEPT_NAME = 'Recommended test method'
+    LAB_RESULT_REMARKS_CONCEPT_NAME = 'Lab result remarks'
+    ANTIMICROBIAL_SUSCEPTIBILITY_CONCEPT_NAME = 'Antimicrobial susceptibility'
 
     # Encounter
     ENCOUNTER_TYPE_NAME = 'Lab'

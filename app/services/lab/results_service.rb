@@ -34,6 +34,9 @@ module Lab
 
           results_obs = create_results_obs(encounter, test, params[:date], params[:comments])
           params[:measures].map { |measure| add_measure_to_results(results_obs, measure, params[:date]) }
+          if params.key?(:culture) || params.key?(:remarks)
+            ResultDetails.save_test_details(results_obs, culture: params[:culture], remarks: params[:remarks])
+          end
           OrderExtension.create!(creator: User.current, value: result_enter_by, order_id: results_obs.order_id,
                                  date_created: Time.now)
 
@@ -176,6 +179,7 @@ module Lab
           obs_group_id: results_obs.obs_id,
           location_id: results_obs.location_id,
           obs_datetime: date&.to_datetime || DateTime.now,
+          comments: ResultDetails.measure_comments(params),
           **make_measure_value(params)
         )
       end
