@@ -31,6 +31,25 @@ RSpec.describe Lab::Lims::PushWorker do
       # TODO: Add more checks...
     end
 
+    it 'sends the facility as order location when the order has no ward' do
+      subject.push_order_by_id(order.order_id)
+
+      expect(lims_api.created_order[:order_location]).to eq(@location.name)
+    end
+
+    it "sends the order's ward as order location, keeping the facility as sending facility" do
+      create(:observation, order:,
+                           encounter: order.encounter,
+                           person_id: order.patient_id,
+                           concept_id: create(:concept_name, name: Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME).concept_id,
+                           value_text: 'Medical - Female')
+
+      subject.push_order_by_id(order.order_id)
+
+      expect(lims_api.created_order[:order_location]).to eq('Medical - Female')
+      expect(lims_api.created_order[:sending_facility]).to eq(@location.name)
+    end
+
     it 'passes a serialised order lims_api#update_order for existing orders' do
       response = subject.push_order_by_id(order.order_id) # Initial order
       subject.push_order_by_id(order.order_id) # Updated order

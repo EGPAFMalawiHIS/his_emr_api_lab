@@ -72,6 +72,7 @@ module Lab
           order = create_order(encounter, order_params)
 
           attach_test_method(order, order_params) if order_params[:test_method]
+          add_order_location(order, order_params)
 
           # Create initial order status trail
           create_initial_order_status_trail(order)
@@ -153,6 +154,7 @@ module Lab
         order.reason_for_test&.void(reason)
         order.comment_to_fulfiller&.void(reason)
         order.target_lab&.void(reason)
+        order_observation(order, Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME)&.void(reason)
 
         order.tests.each { |test| test.void(reason) }
         order.void(reason)
@@ -450,6 +452,28 @@ module Lab
           Lab::Metadata::TARGET_LAB_CONCEPT_NAME,
           params[:date],
           value_text: params['target_lab']
+        )
+      end
+
+      ##
+      # Attach the ward/area within the facility the order came from. It is
+      # sent to LIMS as the order location; the facility stays the sending
+      # facility. Skipped (not raised) where the concept doesn't exist yet so
+      # ordering keeps working on sites that haven't created it.
+      def add_order_location(order, params)
+        return nil if params['order_location'].blank?
+
+        unless ConceptName.exists?(name: Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME)
+          Rails.logger.warn("Concept '#{Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME}' missing; " \
+                            "order location not saved for order ##{order.order_id}")
+          return nil
+        end
+
+        create_order_observation(
+          order,
+          Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME,
+          params[:date],
+          value_text: params['order_location']
         )
       end
 

@@ -25,7 +25,7 @@ module Lab
           requesting_clinician:,
           date: start_date,
           target_lab: facility_name(self['receiving_facility']),
-          order_location: facility_name(self['sending_facility']),
+          order_location: self['order_location'].presence || facility_name(self['sending_facility']),
           reason_for_test_id: reason_for_test
         )
       end
