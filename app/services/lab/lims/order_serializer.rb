@@ -25,7 +25,7 @@ module Lab
             tests: serialized_order.tests.map { |test| format_test_name(test.name) },
             tests_map: serialized_order.tests,
             patient: format_patient(serialized_order.patient_id),
-            order_location: location.name,
+            order_location: serialized_order.order_location.presence || location.name,
             sample_type: format_sample_type(serialized_order.specimen.name),
             sample_type_map: {
               name: format_sample_type(serialized_order.specimen.name),

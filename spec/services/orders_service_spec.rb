@@ -81,6 +81,37 @@ module Lab
         tests = Lab::LabTest.where(order_id: order[:id])
         expect(tests.size).to eq(params[:tests].size)
       end
+
+      context 'with an order location' do
+        let(:params_with_location) { params.merge(order_location: 'Medical - Female') }
+
+        it 'saves it on the order and returns it' do
+          create(:concept_name, name: Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME)
+
+          order = subject.order_test(params_with_location)
+
+          expect(order[:order_location]).to eq('Medical - Female')
+          expect(LabOrderSerializer.serialize_order(Lab::LabOrder.find(order[:id]))[:order_location])
+            .to eq('Medical - Female')
+        end
+
+        it 'still places the order when the order location concept is missing' do
+          order = subject.order_test(params_with_location)
+
+          expect(order[:id]).to be_present
+          expect(order[:order_location]).to be_nil
+        end
+
+        it 'voids it with the order' do
+          create(:concept_name, name: Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME)
+          order = subject.order_test(params_with_location)
+
+          subject.void_order(order[:id], 'Entered in error')
+
+          concept = ConceptName.where(name: Lab::Metadata::ORDER_LOCATION_CONCEPT_NAME).select(:concept_id)
+          expect(Observation.unscoped.where(order_id: order[:id], concept_id: concept).pluck(:voided)).to eq([1])
+        end
+      end
     end
 
     describe :update_order do
