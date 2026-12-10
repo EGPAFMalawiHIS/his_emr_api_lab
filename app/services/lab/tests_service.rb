@@ -116,24 +116,27 @@ module Lab
         end
 
         timestamp = date || test.obs_datetime || Time.now
+        # A test added to an order still waiting for its sample is requested too; otherwise it is drawn
+        order = Lab::LabOrder.find_by(order_id: test.order_id)
+        status = order && Lab::OrdersService.awaiting_draw?(order) ? 'Requested' : 'Drawn'
 
-        # Check if 'Drawn' status already exists for this test
+        # Check if the initial status already exists for this test
         return if Observation.unscoped.exists?(
           person_id: test.person_id,
           obs_group_id: test.obs_id,
           concept_id: test_status_concept.concept_id,
-          value_text: 'Drawn',
+          value_text: status,
           voided: 0
         )
 
-        # Create status observation with 'Drawn' as initial status
+        # Create status observation with the initial status
         location_id = Lab::OrderLocationResolver.location_id_for_test(test)
         Observation.create!(
           person_id: test.person_id,
           encounter_id: test.encounter_id,
           obs_group_id: test.obs_id, # Link to parent test observation
           concept_id: test_status_concept.concept_id,
-          value_text: 'Drawn', # Store status as text
+          value_text: status, # Store status as text
           obs_datetime: timestamp,
           comments: {
             'first_name' => User.current&.person&.names&.first&.given_name,

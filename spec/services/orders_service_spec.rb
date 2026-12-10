@@ -194,6 +194,62 @@ module Lab
       end
     end
 
+    describe :mark_drawn do
+      before :each do
+        create(:concept_name, name: Lab::Metadata::LAB_ORDER_STATUS_CONCEPT_NAME)
+        create(:concept_name, name: 'Lab Test Status')
+        encounter = create(:encounter)
+        @order = subject.order_test(encounter_id: encounter.encounter_id,
+                                    target_lab: 'Rockport',
+                                    requesting_clinician: 'Razor',
+                                    specimen: { concept_id: create(:concept_name).concept_id },
+                                    tests: [{ concept_id: create(:concept_name).concept_id }],
+                                    reason_for_test_id: create(:concept_name).concept_id)
+      end
+
+      def statuses(concept_name, **where)
+        Observation.where(concept_id: ConceptName.where(name: concept_name).select(:concept_id), **where)
+                   .order(:obs_datetime, :obs_id).pluck(:value_text)
+      end
+
+      def test_obs_ids
+        Lab::LabTest.where(order_id: @order[:id]).select(:obs_id)
+      end
+
+      it 'places the order and its tests as requested' do
+        expect(statuses('Lab Order Status', order_id: @order[:id])).to eq(%w[Requested])
+        expect(statuses('Lab Test Status', obs_group_id: test_obs_ids)).to eq(%w[Requested])
+        expect(subject.awaiting_draw?(Lab::LabOrder.find(@order[:id]))).to be(true)
+      end
+
+      it 'draws the order and its tests when the label is printed, and flags it for the LIMS push' do
+        drawn_at = 10.minutes.from_now.change(usec: 0)
+
+        expect(subject.mark_drawn(@order[:id], date: drawn_at.iso8601)).to be_present
+
+        order = Lab::LabOrder.find(@order[:id])
+        expect(statuses('Lab Order Status', order_id: @order[:id])).to eq(%w[Requested Drawn])
+        expect(statuses('Lab Test Status', obs_group_id: test_obs_ids)).to eq(%w[Requested Drawn])
+        expect(Observation.find_by(order_id: @order[:id], value_text: 'Drawn').obs_datetime).to eq(drawn_at)
+        expect(order.discontinued_date).to be_present
+        expect(subject.awaiting_draw?(order)).to be(false)
+      end
+
+      it 'changes nothing on a reprint' do
+        subject.mark_drawn(@order[:id])
+
+        expect(subject.mark_drawn(@order[:id])).to be_nil
+        expect(statuses('Lab Order Status', order_id: @order[:id]).count('Drawn')).to eq(1)
+      end
+
+      it 'leaves an order the lab already has alone' do
+        test = Lab::LabTest.find_by(order_id: @order[:id])
+        subject.send(:create_test_status_observation, test:, status: 'specimen_accepted', timestamp: Time.now)
+
+        expect(subject.mark_drawn(@order[:id])).to be_nil
+      end
+    end
+
     describe :update_order_status do
       before :each do
         create(:concept_name, name: Lab::Metadata::LAB_ORDER_STATUS_CONCEPT_NAME)
@@ -222,7 +278,7 @@ module Lab
 
         order = Lab::LabOrder.find(@order[:id])
         expect(LabOrderSerializer.serialize_order_status_trail(order).map { |s| s[:status] })
-          .to eq(%w[Drawn specimen-collected test-started]) # Drawn is added when the order is placed
+          .to eq(%w[Requested specimen-collected test-started]) # Requested is added when the order is placed
         expect(LabOrderSerializer.latest_order_status(order)[:status]).to eq('test-started')
         expect(status_obs.where(voided: 1)).to be_empty
       end

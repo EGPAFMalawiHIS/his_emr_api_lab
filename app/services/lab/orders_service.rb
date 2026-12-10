@@ -145,6 +145,51 @@ module Lab
         Lab::LabOrderSerializer.serialize_order(order)
       end
 
+      # Whether the order is still waiting for its sample: requested, not drawn, and none of its tests moved on
+      # (an order from before the Requested status, or one the lab has already received, is not).
+      def awaiting_draw?(order)
+        order_statuses = Observation.where(order_id: order.order_id, concept_id: status_concept_ids('Lab Order Status'))
+                                    .pluck(:value_text).map(&:to_s)
+        return false unless order_statuses.any? { |status| status.casecmp?('Requested') }
+        return false if order_statuses.any? { |status| status.casecmp?('Drawn') }
+
+        Observation.where(obs_group_id: order_test_ids(order), concept_id: status_concept_ids('Lab Test Status'))
+                   .pluck(:value_text).all? { |status| status.to_s.casecmp?('Requested') }
+      end
+
+      ##
+      # Marks a requested order (and its tests) as drawn, when its label is printed. The order is flagged for the
+      # LIMS push like a specimen update. Returns the serialized order, or nil when it was not waiting to be drawn
+      # (already drawn, reprinted, or already in the lab).
+      def mark_drawn(order_id, date: nil)
+        order = Lab::LabOrder.find(order_id)
+        return nil unless awaiting_draw?(order)
+
+        drawn_at = (Time.zone.parse(date.to_s) if date.present?) || Time.now
+        updated_by = current_user_trail_details
+        Order.transaction do
+          create_order_status_observation(order:, status: 'Drawn', timestamp: drawn_at, updated_by:)
+          Lab::LabTest.where(order_id: order.order_id).each do |test|
+            create_test_status_observation(test:, status: 'Drawn', timestamp: drawn_at, updated_by:)
+          end
+          order.update!(discontinued: true,
+                        discontinued_by: User.current&.user_id,
+                        discontinued_date: Time.now,
+                        discontinued_reason_non_coded: 'Sample drawn/updated')
+        end
+
+        ActiveSupport::Notifications.instrument(
+          'lab.order_status_changed',
+          patient_id: order.patient_id,
+          order_id: order.order_id,
+          new_status: 'Drawn',
+          tracking_number: order.accession_number,
+          timestamp: Time.current
+        )
+
+        Lab::LabOrderSerializer.serialize_order(Lab::LabOrder.prefetch_relationships.find(order.order_id))
+      end
+
       def void_order(order_id, reason)
         order = Lab::LabOrder.includes(%i[requesting_clinician reason_for_test target_lab comment_to_fulfiller],
                                        tests: [:result])
@@ -533,10 +578,11 @@ module Lab
                    .first
       end
 
+      # A new order is only requested: it is drawn once its label is printed (see mark_drawn).
       def create_initial_order_status_trail(order)
         create_order_status_observation(
           order: order,
-          status: 'Drawn',
+          status: 'Requested',
           timestamp: order.start_date || order.date_created || Time.now,
           updated_by: {
             'first_name' => User.current&.person&.names&.first&.given_name,
@@ -547,6 +593,23 @@ module Lab
         )
       rescue StandardError => e
         Rails.logger.warn("Failed to create initial order status trail: #{e.message}")
+      end
+
+      def current_user_trail_details
+        {
+          'first_name' => User.current&.person&.names&.first&.given_name,
+          'last_name' => User.current&.person&.names&.first&.family_name,
+          'id' => User.current&.user_id&.to_s,
+          'phone_number' => nil
+        }
+      end
+
+      def status_concept_ids(name)
+        ConceptName.where(name:).select(:concept_id)
+      end
+
+      def order_test_ids(order)
+        Lab::LabTest.where(order_id: order.order_id).select(:obs_id)
       end
 
       def save_order_status_trail(order, status_params)
