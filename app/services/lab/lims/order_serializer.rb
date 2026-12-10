@@ -31,7 +31,12 @@ module Lab
               name: format_sample_type(serialized_order.specimen.name),
               nlims_code: Concept.find(serialized_order.specimen.concept_id).nlims_code
             },
-            sample_status: format_sample_status(serialized_order.specimen.name),
+            # A requested order's sample is not collected yet, whatever specimen was chosen
+            sample_status: if Lab::OrdersService.awaiting_draw?(order)
+                             'specimen_not_collected'
+                           else
+                             format_sample_status(serialized_order.specimen.name)
+                           end,
             sample_statuses: format_sample_status_trail(order),
             test_statuses: format_test_status_trail(order),
             who_order_test: format_orderer(order),
@@ -124,12 +129,20 @@ module Lab
 
         def format_sample_status_trail(order)
           return [] if order.concept_id == ConceptName.find_by_name!('Unknown').concept_id
+          return [] if Lab::OrdersService.awaiting_draw?(order)
 
           user = User.unscoped.find(order.creator)
           user = User.unscoped.find(order.discontinued_by) if Order.columns_hash.key?('discontinued_by') && user.blank?
 
+          # When and by whom the label was printed (orders from before the Drawn status: when it was ordered)
+          drawn_status = Observation.where(order_id: order.order_id, value_text: 'Drawn',
+                                           concept_id: ConceptName.where(name: 'Lab Order Status').select(:concept_id))
+                                    .order(:obs_datetime).first
+          user = User.unscoped.find_by(user_id: drawn_status.creator) || user if drawn_status&.creator
+
           drawn_by = PersonName.find_by_person_id(user.user_id)
-          drawn_date = order.discontinued_date || order.start_date if %w[discontinued_date start_date].all? do |column|
+          drawn_date = drawn_status&.obs_datetime
+          drawn_date ||= order.discontinued_date || order.start_date if %w[discontinued_date start_date].all? do |column|
             order.respond_to?(column)
           end
           drawn_date ||= order.date_created

@@ -9,10 +9,11 @@ module Lab
   #   comments (unused on measure obs otherwise);
   # * per test: lab remarks and culture work (organisms grown and their AST),
   #   kept as child obs of the test's result;
-  # * per status: why it was rejected and who was told, kept beside updated_by
-  #   in the status obs' comments.
+  # * per status: why it was rejected and who was told (and, for issued blood,
+  #   who collected it and when), kept beside updated_by in the status obs'
+  #   comments.
   module ResultDetails
-    STATUS_DETAIL_KEYS = %w[status_reason person_talked_to].freeze
+    STATUS_DETAIL_KEYS = %w[status_reason person_talked_to collected_by collection_time].freeze
 
     class << self
       # JSON for a measure obs' comments, or nil when there is nothing to keep.

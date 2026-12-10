@@ -34,7 +34,12 @@ module Lab
           end
 
           data = JSON.parse(response.body)
-          update_order_results(order_dto) unless data['message'].casecmp?('Order already available')
+          if data['message'].casecmp?('Order already available')
+            # NLIMS may have taken the order straight from MaHIS's CouchDB before its label was printed
+            push_sample_collection(order_dto)
+          else
+            update_order_results(order_dto)
+          end
 
           ActiveSupport::HashWithIndifferentAccess.new(
             id: order_dto.fetch(:_id, order_dto[:tracking_number]),
@@ -67,6 +72,18 @@ module Lab
         rescue StandardError => e
           Rails.logger.error("Failed to acknowledge order ##{acknowledgement_dto} in LIMS: #{e.class}")
           { 'status' => 500, 'message' => e.message }
+        end
+
+        def push_sample_collection(order_dto)
+          return unless order_dto[:sample_status] == 'specimen_collected'
+          return if sample_drawn_status(order_dto).last.nil?
+
+          in_authenticated_session do |headers|
+            RestClient.put(expand_uri("orders/#{order_dto[:tracking_number]}", api_version: 'v2'),
+                           make_update_params(order_dto).to_json, json_headers(headers))
+          end
+        rescue StandardError => e
+          Rails.logger.error("Failed to push sample collection of ##{order_dto[:tracking_number]} to LIMS: #{e.message}")
         end
 
         def update_order(_id, order_dto)
@@ -108,7 +125,9 @@ module Lab
                       'status' => trail['status'],
                       'updated_by' => trail['updated_by'],
                       'status_reason' => trail['status_reason'],
-                      'person_talked_to' => trail['person_talked_to']
+                      'person_talked_to' => trail['person_talked_to'],
+                      'collected_by' => trail['collected_by'],
+                      'collection_time' => trail['collection_time']
                     }
                   }
                   Rails.logger.debug("  Added order status: #{trail['status']} at #{timestamp_key}")
@@ -145,7 +164,9 @@ module Lab
                       'status' => trail['status'],
                       'updated_by' => trail['updated_by'],
                       'status_reason' => trail['status_reason'],
-                      'person_talked_to' => trail['person_talked_to']
+                      'person_talked_to' => trail['person_talked_to'],
+                      'collected_by' => trail['collected_by'],
+                      'collection_time' => trail['collection_time']
                     }
                   end
                 end
@@ -382,14 +403,30 @@ module Lab
             updated_by: status.fetch(:updated_by),
             status_trail: [
               {
+                # Named so NLIMS records the collection (and draws the order's requested tests)
+                status: 'specimen_collected',
+                timestamp: sample_drawn_time(order_dto),
                 updated_by: {
                   first_name: status.fetch(:updated_by).fetch(:first_name),
                   last_name: status.fetch(:updated_by).fetch(:last_name),
-                  id_number: status.fetch(:updated_by).fetch(:id)
+                  id: status.fetch(:updated_by).fetch(:id),
+                  id_number: status.fetch(:updated_by).fetch(:id),
+                  phone_number: status.fetch(:updated_by)[:phone_number]
                 }
               }
             ]
           }
+        end
+
+        ##
+        # Full date and time the sample was drawn (sample_drawn_status only has the date)
+        def sample_drawn_time(order_dto)
+          order_dto[:sample_statuses].each do |trail_entry|
+            date, = trail_entry.each_pair.find { |_date, status| status['status'].casecmp?('Drawn') }
+            return Time.strptime(date, '%Y%m%d%H%M%S').strftime('%Y-%m-%d %H:%M:%S') if date
+          end
+
+          order_dto['date_created']
         end
 
         ##
