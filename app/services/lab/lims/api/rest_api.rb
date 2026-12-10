@@ -423,10 +423,19 @@ module Lab
         def sample_drawn_time(order_dto)
           order_dto[:sample_statuses].each do |trail_entry|
             date, = trail_entry.each_pair.find { |_date, status| status['status'].casecmp?('Drawn') }
-            return Time.strptime(date, '%Y%m%d%H%M%S').strftime('%Y-%m-%d %H:%M:%S') if date
+            return trail_key_to_time(date) if date
           end
 
           order_dto['date_created']
+        end
+
+        ##
+        # A status trail key (local YYYYMMDDHHmmss) as ISO 8601 with this app's
+        # offset; without it an NLIMS in another time zone reads the time as its own.
+        def trail_key_to_time(key)
+          Time.zone.strptime(key.to_s, '%Y%m%d%H%M%S').iso8601
+        rescue ArgumentError
+          key
         end
 
         ##
@@ -629,7 +638,7 @@ module Lab
               date, status = trail_entry.each_pair.first
               {
                 status: status['status'],
-                timestamp: date,
+                timestamp: trail_key_to_time(date),
                 updated_by: {
                   first_name: status.fetch('updated_by').fetch('first_name'),
                   last_name: status.fetch('updated_by').fetch('last_name'),
@@ -716,16 +725,17 @@ module Lab
           # Lab::OrdersSearchService.find_orders_without_results(patient_id: patient_id)
           #                         .where.not(accession_number: Lab::LimsOrderMapping.select(:lims_id).where("pulled_at IS NULL"))
           orders = Lab::OrdersSearchService.find_orders_without_results(patient_id:)
-                                           .where(order_id: mappings_due_for_results_check(accession_numbers).select(:order_id))
+                                           .where(order_id: mappings_due_for_results_check(patient_id, accession_numbers)
+                                                              .select(:order_id))
           orders = orders.where('orders.date_created >= ?', start_date) if start_date
           orders = orders.where(accession_number: accession_numbers) if accession_numbers.any?
           orders
         end
 
-        # Skips orders pulled within RESULTS_RECHECK_INTERVAL, unless specific
-        # accession numbers were asked for (a manual re-sync).
-        def mappings_due_for_results_check(accession_numbers)
-          return Lab::LimsOrderMapping.all if accession_numbers.any?
+        # Skips orders pulled within RESULTS_RECHECK_INTERVAL, unless a patient's
+        # orders or specific accession numbers were asked for (a manual re-sync).
+        def mappings_due_for_results_check(patient_id, accession_numbers)
+          return Lab::LimsOrderMapping.all if patient_id.present? || accession_numbers.any?
 
           Lab::LimsOrderMapping.where('pulled_at IS NULL OR pulled_at < ?', RESULTS_RECHECK_INTERVAL.ago)
         end
@@ -743,13 +753,14 @@ module Lab
           orders
         end
 
-        # Converts ISO 8601 timestamp to YYYYMMDDHHmmss format
+        # Converts ISO 8601 timestamp to YYYYMMDDHHmmss format, in this app's time zone.
+        # Status trail keys are read back as local time (Time.zone.strptime), and an
+        # NLIMS in another zone (a master on UTC) sends e.g. 19:35:32Z for 21:35:32 here.
         def convert_timestamp_to_key(timestamp)
           return timestamp if timestamp.nil? || timestamp.empty?
 
           begin
-            # Parse ISO 8601 timestamp and format as YYYYMMDDHHmmss
-            Time.parse(timestamp).strftime('%Y%m%d%H%M%S')
+            Time.zone.parse(timestamp).strftime('%Y%m%d%H%M%S')
           rescue StandardError => e
             Rails.logger.warn("Failed to parse timestamp '#{timestamp}': #{e.message}")
             # Fallback: remove all non-digits

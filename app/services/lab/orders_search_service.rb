@@ -24,18 +24,31 @@ module Lab
         orders.map { |order| Lab::LabOrderSerializer.serialize_order(order) }
       end
 
+      # Orders with at least one test still waiting for its result. An order is
+      # not done when its first test is resulted: the lab keeps updating the
+      # others (results and statuses), so they must still be checked.
       def find_orders_without_results(patient_id: nil)
-        # order_id IS NOT NULL matters here, not just there: SQL's NOT IN is
-        # poisoned by a single NULL in the subquery — `x NOT IN (1, NULL)` is
-        # never true for any x, because `x <> NULL` is unknown rather than
-        # true/false, and one unknown collapses the whole AND chain. Some
-        # legacy "Lab test result" observations have a NULL order_id, so
-        # without this filter, one such row for a patient silently zeroes out
-        # every order this returns for them, not just the row with the NULL.
-        results_query = Lab::LabResult.all.where.not(order_id: nil)
-        results_query = results_query.where(person_id: patient_id) if patient_id
+        # obs_group_id IS NOT NULL matters: SQL's NOT IN is poisoned by a single
+        # NULL in the subquery — `x NOT IN (1, NULL)` is never true for any x,
+        # because `x <> NULL` is unknown rather than true/false. Legacy "Lab test
+        # result" observations can have a NULL obs_group_id, and one such row
+        # would otherwise make every test look resulted.
+        results = Lab::LabResult.unscoped
+                                .where(voided: 0,
+                                       concept_id: ConceptName.where(name: Lab::Metadata::TEST_RESULT_CONCEPT_NAME)
+                                                              .select(:concept_id))
+                                .where.not(obs_group_id: nil)
+        results = results.where(person_id: patient_id) if patient_id
 
-        query = Lab::LabOrder.where.not(order_id: results_query.select(:order_id))
+        tests_waiting = Lab::LabTest.unscoped
+                                    .where(voided: 0,
+                                           concept_id: ConceptName.where(name: Lab::Metadata::TEST_TYPE_CONCEPT_NAME)
+                                                                  .select(:concept_id))
+                                    .where.not(order_id: nil)
+                                    .where.not(obs_id: results.select(:obs_group_id))
+        tests_waiting = tests_waiting.where(person_id: patient_id) if patient_id
+
+        query = Lab::LabOrder.where(order_id: tests_waiting.select(:order_id))
         query = query.where(patient_id:) if patient_id
 
         query

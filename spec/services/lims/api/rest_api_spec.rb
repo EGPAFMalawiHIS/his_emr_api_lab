@@ -84,6 +84,59 @@ RSpec.describe Lab::Lims::Api::RestApi do
     end
   end
 
+  # Status trail keys are local time (Africa/Blantyre, +02:00). A master NLIMS on UTC
+  # reports 21:35:32 here as 19:35:32Z, and reads a time without an offset as UTC.
+  describe 'status trail times across time zones' do
+    around { |example| Time.use_zone('Africa/Blantyre') { example.run } }
+
+    it 'keys a UTC timestamp by its local time' do
+      expect(api.send(:convert_timestamp_to_key, '2026-12-10T19:35:32.000Z')).to eq('20261210213532')
+      expect(api.send(:convert_timestamp_to_key, '2026-12-10T21:35:32.000+02:00')).to eq('20261210213532')
+    end
+
+    it 'sends trail times with the local offset' do
+      expect(api.send(:trail_key_to_time, '20261210213241')).to eq('2026-12-10T21:32:41+02:00')
+    end
+
+    it 'sends the drawn time with the local offset' do
+      dto = { sample_statuses: [{ '20261210213241' => { 'status' => 'Drawn' } }] }
+
+      expect(api.send(:sample_drawn_time, dto)).to eq('2026-12-10T21:32:41+02:00')
+    end
+  end
+
+  describe '#mappings_due_for_results_check' do
+    let(:patient) { create(:patient) }
+    let(:encounter) { create(:encounter, patient:) }
+    let(:order_type) { create(:order_type, name: Lab::Metadata::ORDER_TYPE_NAME) }
+    let!(:just_pulled) { mapping('XKCH1', 5.minutes.ago) }
+    let!(:pulled_long_ago) { mapping('XKCH2', 2.hours.ago) }
+    let!(:never_pulled) { mapping('XKCH3', nil) }
+
+    def mapping(accession_number, pulled_at)
+      order = create(:order, order_type:, encounter:, patient:, start_date: Date.today, accession_number:)
+      Lab::LimsOrderMapping.create!(lims_id: accession_number, order_id: order.order_id, pulled_at:)
+    end
+
+    def due(patient_id: nil, accession_numbers: [])
+      api.send(:mappings_due_for_results_check, patient_id, accession_numbers)
+    end
+
+    # The background pull covers every patient, so it waits RESULTS_RECHECK_INTERVAL between checks.
+    it 'skips orders pulled within the recheck interval on a full pull' do
+      expect(due).to contain_exactly(pulled_long_ago, never_pulled)
+    end
+
+    # A pull for one patient (e.g. opening their lab results) always asks NLIMS.
+    it 'checks every order when a patient is given' do
+      expect(due(patient_id: just_pulled.order.patient_id)).to include(just_pulled, pulled_long_ago, never_pulled)
+    end
+
+    it 'checks every order when specific accession numbers are asked for' do
+      expect(due(accession_numbers: ['XKCH1'])).to include(just_pulled)
+    end
+  end
+
   describe 'push and pull against a live NLIMS', :nlims do
     subject(:api) do
       uri = URI(ENV.fetch('NLIMS_URL'))
